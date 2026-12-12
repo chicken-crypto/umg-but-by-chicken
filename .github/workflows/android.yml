@@ -23,9 +23,14 @@ jobs:
 
       - name: Install Android SDK and NDK
         run: |
+          sdkmanager_path="$(find "${ANDROID_HOME:?ANDROID_HOME is not set}/cmdline-tools" -type f -name sdkmanager -print -quit)"
+          if [[ -z "$sdkmanager_path" ]]; then
+            echo "Could not find sdkmanager under $ANDROID_HOME/cmdline-tools" >&2
+            exit 1
+          fi
           set +o pipefail
-          yes | sdkmanager --licenses
-          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+          yes | "$sdkmanager_path" --licenses
+          "$sdkmanager_path" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
