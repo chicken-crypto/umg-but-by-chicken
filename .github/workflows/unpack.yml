@@ -1,4 +1,4 @@
-name: Unpack
+name: unpack
 on: workflow_dispatch
 permissions:
   contents: write
