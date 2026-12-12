@@ -21,10 +21,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install Android SDK and NDK
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+        run: |
+          set +o pipefail
+          yes | sdkmanager --licenses
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
 
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
