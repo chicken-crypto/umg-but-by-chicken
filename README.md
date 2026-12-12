@@ -1,8 +1,6 @@
-# umg but by chicken
+# untitled momentum game — RS
 
-Переписанная на **Rust + [Bevy 0.20](https://bevy.org)** версия мувмент-шутера «untitled momentum game» (UMG).
-
-> **Оригинальная игра** — [narezy/UMG](https://github.com/narezy/UMG) (Godot). Эта версия сделана **с разрешения автора оригинала**.
+Переписанная на **Rust + [Bevy 0.20](https://bevy.org)** версия мувмент-шутера «untitled momentum game» (оригинал — Godot, `narezy/UMG`).
 Это независимая реализация: код написан с нуля по наблюдаемому геймплею, все модели/текстуры/небо генерируются процедурно, внешних ассетов нет (кроме шрифта DejaVu с поддержкой кириллицы).
 
 ![ночь](docs/screenshots/night.png)
