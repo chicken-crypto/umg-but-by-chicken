@@ -15,6 +15,7 @@ mod menu;
 mod models;
 mod perks;
 mod player;
+mod progress;
 mod settings;
 mod sky;
 mod sys;
@@ -32,16 +33,18 @@ pub fn main() {
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(12345),
     );
     let settings = settings::load();
+    let settings_vsync = settings.vsync;
     let mut app = App::new();
     app.add_plugins(DefaultPlugins.set(WindowPlugin {
         primary_window: Some(Window {
-            title: "untitled momentum game RS".into(),
+            title: "umg but by chicken".into(),
             resolution: WindowResolution::new(1280, 720),
-            present_mode: PresentMode::AutoVsync,
+            present_mode: if settings_vsync { PresentMode::AutoVsync } else { PresentMode::AutoNoVsync },
             ..default()
         }),
         ..default()
     }))
+    .add_plugins(sys::BodycamPlugin)
     .insert_resource(settings)
     .init_state::<core::GameState>()
     .insert_resource(collision::Level::default())
@@ -59,6 +62,7 @@ pub fn main() {
     .insert_resource(combat::Weapon::default())
     .insert_resource(fx::FxBudget::default())
     .insert_resource(menu::Menu::default())
+    .insert_resource(progress::load())
     .add_message::<core::Hurt>()
     .add_message::<core::Boom>()
     .add_message::<core::Say>()
@@ -97,7 +101,6 @@ pub fn main() {
             menu::title_spin,
             sky::advance_time,
             sky::update_sky,
-            world::animate_lava,
         )
             .chain(),
     )
@@ -115,6 +118,9 @@ pub fn main() {
             hud::hud_update,
             input::cursor_grab,
             sys::apply_quality,
+            sys::bodycam_update,
+            progress::achievement_check,
+            progress::autosave,
             sys::adaptive_quality,
             settings::autosave,
         )

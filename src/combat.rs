@@ -4,7 +4,8 @@ use crate::collision::{self, Level};
 use crate::core::*;
 use crate::enemy::{self, Enemy, HitMark};
 use crate::fx::{self, FxBudget};
-use crate::gfx::Gfx;
+use crate::gfx::{Gfx, Sfx};
+use bevy::audio::{AudioPlayer, AudioSource, PlaybackSettings, Volume};
 use crate::input::PlayerInput;
 use crate::perks::Perks;
 use crate::player::{self, Player};
@@ -15,12 +16,29 @@ use crate::world::Prop;
 use bevy::prelude::*;
 use std::collections::VecDeque;
 
-#[derive(Resource, Default)]
+#[derive(Resource)]
 pub struct Weapon {
     pub cd: f32,
-    pub alt_cd: f32,
     pub kick_cd: f32,
     pub kick_pending: f32,
+    pub mag: u32,
+    /// seconds left of the current reload (0 = not reloading)
+    pub reload: f32,
+    pub burst: u32,
+    pub idle: f32,
+    pub tail_pending: bool,
+}
+
+impl Default for Weapon {
+    fn default() -> Self {
+        Self { cd: 0.0, kick_cd: 0.0, kick_pending: 0.0, mag: 30, reload: 0.0, burst: 0, idle: 9.0, tail_pending: false }
+    }
+}
+
+pub const RELOAD_TIME: f32 = 2.3;
+
+fn play(c: &mut Commands, h: Handle<AudioSource>, vol: f32, speed: f32) {
+    c.spawn((AudioPlayer::<AudioSource>(h), PlaybackSettings::DESPAWN.with_volume(Volume::Linear(vol)).with_speed(speed)));
 }
 
 #[derive(Clone, Copy)]
@@ -79,23 +97,42 @@ pub fn weapons_update(
     mut pq: Query<&mut Player>,
     mut eq: Query<(Entity, &mut Enemy)>,
     mut props: Query<(Entity, &mut Prop)>,
-    mut boom: MessageWriter<Boom>,
-    mut say: MessageWriter<Say>,
+    (mut boom, mut say): (MessageWriter<Boom>, MessageWriter<Say>),
+    sfx: Res<Sfx>,
 ) {
     let Ok(mut p) = pq.single_mut() else { return };
     let dt = time.delta_secs().clamp(0.0, 0.05);
     w.cd = (w.cd - dt).max(0.0);
-    w.alt_cd = (w.alt_cd - dt).max(0.0);
     w.kick_cd = (w.kick_cd - dt).max(0.0);
+    w.idle += dt;
     hm.t = (hm.t - dt).max(0.0);
     if p.dead {
         return;
     }
+    let mag_size = 30 + perks.mag;
+    // ---- reload
+    if w.reload > 0.0 {
+        w.reload -= dt;
+        vs.reload = 1.0 - (w.reload / RELOAD_TIME).clamp(0.0, 1.0);
+        if w.reload <= 0.0 {
+            w.reload = 0.0;
+            w.mag = mag_size;
+            vs.reload = 0.0;
+        }
+    } else if (input.reload_pressed && w.mag < mag_size) || (w.mag == 0 && input.fire_pressed) {
+        w.reload = RELOAD_TIME;
+        vs.reload = 0.0;
+    }
+    let want_aim = if input.alt_held && w.reload <= 0.0 { 1.0 } else { 0.0 };
+    p.aim = damp(p.aim, want_aim, 13.0, dt);
+    let aim_k = p.aim;
+
     let rot = p.rot();
     let eye = p.eye_pos();
     let fwd = p.forward();
     let right = rot * Vec3::X;
-    let muzzle = eye + rot * Vec3::new(0.17, -0.2, -1.0);
+    let up = rot * Vec3::Y;
+    let muzzle = eye + rot * crate::viewmodel::HIP.lerp(crate::viewmodel::ADS, aim_k) + rot * Vec3::new(0.0, 0.035, -0.56);
     let enemies: Vec<(Entity, Vec3, f32)> = eq.iter().map(|(e, en)| (e, en.body.pos, en.scale)).collect();
     let prop_ids: Vec<(Entity, usize)> = props.iter().map(|(e, pr)| (e, pr.solid)).collect();
 
@@ -108,7 +145,7 @@ pub fn weapons_update(
             let ang = fwd.angle_between(to);
             if ang < best && to.length() < 60.0 {
                 best = ang;
-                aim = fwd.lerp(norm_or(to, fwd), 0.65).normalize();
+                aim = fwd.lerp(norm_or(to, fwd), 0.6).normalize();
             }
         }
     }
@@ -157,14 +194,25 @@ pub fn weapons_update(
         false
     };
 
-    // ---- primary: hitscan blaster
-    if input.fire_held && w.cd <= 0.0 {
-        w.cd = 0.17 / perks.rate;
-        let spread = 0.006 + (p.hspeed() / 60.0).min(0.012);
-        let d = norm_or(aim + right * rr(-spread, spread) + Vec3::Y * rr(-spread, spread), fwd);
-        if let Some(imp) = trace(&level, eye, d, 140.0, &enemies, &prop_ids) {
-            fx::tracer(&mut c, &g, muzzle, imp.pos, false, 0.035);
-            let hit_enemy = apply(&imp, 15.0, 3.0, d, &mut c, &mut budget, &mut eq, &mut props, &mut boom, &mut hm);
+    // ---- AK-47: full-auto, 600 rpm, climbing recoil with random drift
+    if w.idle > 0.28 {
+        w.burst = 0;
+    }
+    if input.fire_held && w.cd <= 0.0 && w.reload <= 0.0 && w.mag > 0 {
+        w.mag -= 1;
+        w.cd = 0.1 / perks.rate;
+        w.burst += 1;
+        w.idle = 0.0;
+        w.tail_pending = true;
+        p.since_shot = 0.0;
+        let spread = (0.0035 + (w.burst as f32 * 0.0007).min(0.013) + (p.hspeed() / 60.0 * 0.012).min(0.012)) * (1.0 - 0.6 * aim_k);
+        let d = norm_or(aim + right * rr(-spread, spread) + up * rr(-spread, spread), fwd);
+        if let Some(imp) = trace(&level, eye, d, 150.0, &enemies, &prop_ids) {
+            if w.burst % 3 == 1 {
+                fx::tracer(&mut c, &g, muzzle, imp.pos, false, 0.03);
+            }
+            let fall = if imp.t > 45.0 { 0.75 } else { 1.0 };
+            let hit_enemy = apply(&imp, 26.0 * fall, 3.0, d, &mut c, &mut budget, &mut eq, &mut props, &mut boom, &mut hm);
             if perks.boom_shots > 0 {
                 perks.boom_shots -= 1;
                 boom.write(Boom { pos: imp.pos + imp.normal * 0.3, radius: 3.5, dmg: 35.0, push: 12.0, by_player: true });
@@ -177,60 +225,42 @@ pub fn weapons_update(
                     }
                     if pos2.distance(imp.pos) < 11.0 && n < 2 {
                         n += 1;
-                        let to = *pos2 + Vec3::Y * 1.2 * sc;
-                        fx::tracer(&mut c, &g, imp.pos, to, true, 0.05);
+                        fx::tracer(&mut c, &g, imp.pos, *pos2 + Vec3::Y * 1.2 * sc, true, 0.05);
                         if let Ok((_, mut en)) = eq.get_mut(*e2) {
                             enemy::damage_enemy(&mut en, 9.0, Vec3::ZERO);
                         }
                     }
                 }
             }
-        } else {
-            fx::tracer(&mut c, &g, muzzle, eye + d * 140.0, false, 0.03);
+        } else if w.burst % 3 == 1 {
+            fx::tracer(&mut c, &g, muzzle, eye + d * 150.0, false, 0.03);
         }
+        // recoil: the view climbs and drifts; ADS tames it
+        let kick = (0.0072 + rr(0.0, 0.0032) + (w.burst as f32).min(8.0) * 0.00035) * (1.0 - 0.42 * aim_k);
+        p.pitch = (p.pitch + kick).min(1.5);
+        p.recoil += kick;
+        p.yaw += (rr(-0.0026, 0.0026) + (w.burst as f32 * 0.55).sin() * 0.0013) * (1.0 - 0.4 * aim_k);
         vs.recoil = 1.0;
         vs.flash = 1.0;
-        shake.add(0.03);
-        fx::flash_light(&mut c, &mut budget, muzzle, Color::srgb(1.0, 0.8, 0.45), 160_000.0, 0.06, 9.0);
+        shake.add(0.045 * (1.0 - 0.5 * aim_k));
+        // sound: a shot sample, slightly detuned per round
+        let idx = (next_u32() as usize) % sfx.shots.len();
+        play(&mut c, sfx.shots[idx].clone(), 0.9, rr(0.96, 1.04));
+        // ejected brass + muzzle effects
+        let port = eye + rot * Vec3::new(0.2, -0.17, -0.45);
+        fx::particle(&mut c, &g, &mut budget, 4, port, right * rr(2.0, 3.5) + up * rr(1.5, 2.6) + fwd * rr(-0.4, 0.6), 0.9, 0.032, 14.0, 0.2, false);
+        fx::particle(&mut c, &g, &mut budget, 0, muzzle, fwd * rr(3.0, 9.0) + right * rr(-2.0, 2.0) + up * rr(-1.0, 2.0), 0.12, 0.05, 0.0, 2.0, true);
+        fx::particle(&mut c, &g, &mut budget, 2, muzzle, fwd * rr(1.0, 3.0), 0.5, 0.12, 0.0, 2.0, false);
+        fx::flash_light(&mut c, &mut budget, muzzle, Color::srgb(1.0, 0.8, 0.45), 260_000.0, 0.05, 11.0);
+    } else if input.fire_held && w.cd <= 0.0 && w.reload <= 0.0 && w.mag == 0 {
+        // empty: start reloading
+        w.reload = RELOAD_TIME;
     }
-
-    // ---- alt: shotgun blast with player recoil ("shotgun jump")
-    if input.alt_pressed && w.alt_cd <= 0.0 {
-        w.alt_cd = 0.85;
-        let n = perks.pellets;
-        let mut hits = 0;
-        for _ in 0..n {
-            let s = 0.07;
-            let d = norm_or(aim + right * rr(-s, s) + rot * Vec3::Y * rr(-s, s), fwd);
-            if let Some(imp) = trace(&level, eye, d, 60.0, &enemies, &prop_ids) {
-                fx::tracer(&mut c, &g, muzzle, imp.pos, false, 0.025);
-                let fall = (1.0 - imp.t / 60.0).clamp(0.2, 1.0);
-                if apply(&imp, 9.0 * fall + 3.0, 7.0 * fall, d, &mut c, &mut budget, &mut eq, &mut props, &mut boom, &mut hm) {
-                    hits += 1;
-                }
-            } else {
-                fx::tracer(&mut c, &g, muzzle, eye + d * 40.0, false, 0.02);
-            }
-        }
-        if hits >= 4 {
-            say.write(Say { text: t(settings.lang, "BLAST!", "ЗАЛП!").into(), big: false, color: Color::srgb(1.0, 0.7, 0.3) });
-            p.dash_charges = (p.dash_charges + 0.5).min(2.0);
-        }
-        // kickback; aiming down launches you up
-        let mut kick = -fwd * 9.0;
-        if fwd.y < -0.5 {
-            kick.y += 11.0;
-            p.air_jumps = p.air_jumps.max(1);
-        }
-        player::push_player(&mut p, kick);
-        vs.recoil = 1.6;
-        vs.flash = 1.0;
-        vs.pump = 1.0;
-        shake.add(0.25);
-        for _ in 0..8 {
-            fx::particle(&mut c, &g, &mut budget, 2, muzzle, fwd * rr(2.0, 8.0) + rdir(), rr(0.4, 0.8), rr(0.1, 0.3), 0.0, 2.0, false);
-        }
-        fx::flash_light(&mut c, &mut budget, muzzle, Color::srgb(1.0, 0.7, 0.35), 700_000.0, 0.1, 14.0);
+    if !input.fire_held && w.tail_pending && w.burst >= 3 {
+        w.tail_pending = false;
+        play(&mut c, sfx.tail.clone(), 0.5, 1.0);
+    } else if !input.fire_held {
+        w.tail_pending = false;
     }
 
     // ---- kick
@@ -255,10 +285,8 @@ pub fn weapons_update(
                     }
                 }
             }
-            for (e, mut pr) in &mut props {
-                let _ = e;
+            for (_, mut pr) in &mut props {
                 pr.hp -= 40.0 * perks.kick;
-                let _ = &level;
             }
             if hit_any {
                 shake.add(0.3);

@@ -297,7 +297,7 @@ pub fn enemy_ai(
                 c.spawn((
                     Projectile { vel: v, dmg: d.dmg, life: 4.0, grav: 30.0, spin: rdir() * 9.0 },
                     Mesh3d(g.cube.clone()),
-                    MeshMaterial3d(g.wood.clone()),
+                    MeshMaterial3d(g.crack.clone()),
                     Transform::from_translation(from).with_scale(Vec3::splat(0.38)),
                 ));
                 e.atk_wind = 0.0;
@@ -337,7 +337,7 @@ pub fn enemy_ai(
                     c.spawn((
                         Projectile { vel: v, dmg: 26.0, life: 5.0, grav: 30.0, spin: rdir() * 5.0 },
                         Mesh3d(g.cube.clone()),
-                        MeshMaterial3d(g.metal.clone()),
+                        MeshMaterial3d(g.steel.clone()),
                         Transform::from_translation(from).with_scale(Vec3::splat(1.3)),
                     ));
                 }
@@ -476,6 +476,7 @@ pub fn reap_enemies(
             p.hp = (p.hp + 6.0).min(p.max_hp);
         }
         if e.kind == Kind::Boss {
+            stats.bosses += 1;
             boom.write(Boom { pos, radius: 12.0, dmg: 0.0, push: 0.0, by_player: true });
         }
         // puff + detached body parts
@@ -604,6 +605,7 @@ pub fn horde_update(
         let bonus = 2 + horde.wave / 3 + if horde.boss_wave { 3 } else { 0 };
         stats.tokens += bonus;
         if !stats.hurt_this_wave {
+            stats.flawless += 1;
             stats.score += 500 * horde.wave;
             say.write(Say { text: t(settings.lang, "FLAWLESS +bonus", "БЕЗ ЦАРАПИН +бонус").into(), big: true, color: Color::srgb(0.5, 1.0, 0.6) });
         }

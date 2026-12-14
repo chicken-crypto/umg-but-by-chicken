@@ -19,5 +19,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "UMG RS"
+rootProject.name = "umg-but-by-chicken"
 include ':app'

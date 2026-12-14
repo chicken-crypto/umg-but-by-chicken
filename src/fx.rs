@@ -94,7 +94,8 @@ pub fn particle(c: &mut Commands, g: &Gfx, b: &mut FxBudget, kind: u8, pos: Vec3
         0 => (g.cube.clone(), g.spark.clone()),
         1 => (g.sphere.clone(), g.fire.clone()),
         2 => (g.sphere.clone(), g.smoke.clone()),
-        _ => (g.cube.clone(), g.wood.clone()),
+        4 => (g.cube.clone(), g.brass.clone()),
+        _ => (g.cube.clone(), g.debris.clone()),
     };
     let rot = if stretch { Quat::from_rotation_arc(Vec3::Z, norm_or(vel, Vec3::Z)) } else { Quat::from_euler(EulerRot::XYZ, rf() * 6.0, rf() * 6.0, 0.0) };
     c.spawn((

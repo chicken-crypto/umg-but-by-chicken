@@ -1,6 +1,6 @@
 [package]
 name = "umg_rs"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.97"
 description = "untitled momentum game - Rust/Bevy rewrite with sun, shadows, day/night cycle"
@@ -16,20 +16,22 @@ name = "umg"
 path = "src/main.rs"
 
 [dependencies]
-# Lean feature set: 3D renderer + UI + windowing. No audio device (a common
-# source of start-up crashes on odd Android devices) and no extra physics crate:
-# collision is a small hand written kinematic solver (see src/collision.rs).
+# Lean feature set: 3D rendering, UI, audio, and Android game activity. Collision
+# is handled by a small hand-written kinematic solver (see src/collision.rs).
 bevy = { version = "0.20", default-features = false, features = [
     "3d",
     "ui",
+    "audio",
+    "jpeg",
     "android-game-activity",
 ] }
 
 [profile.dev]
 opt-level = 1
+debug = 0
 
 [profile.dev.package."*"]
-opt-level = 3
+opt-level = 1
 
 [profile.release]
 opt-level = 3

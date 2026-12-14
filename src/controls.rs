@@ -20,9 +20,10 @@ pub enum Action {
     Kick,
     Item,
     View,
+    Reload,
 }
 
-pub const ACTIONS: [Action; 14] = [
+pub const ACTIONS: [Action; 15] = [
     Action::Forward,
     Action::Back,
     Action::Left,
@@ -37,6 +38,7 @@ pub const ACTIONS: [Action; 14] = [
     Action::Kick,
     Action::Item,
     Action::View,
+    Action::Reload,
 ];
 
 impl Action {
@@ -59,6 +61,7 @@ impl Action {
             Action::Kick => "kick",
             Action::Item => "item",
             Action::View => "view",
+            Action::Reload => "reload",
         }
     }
     pub fn name(self, l: Lang) -> &'static str {
@@ -71,12 +74,13 @@ impl Action {
             Action::Slide => t(l, "Slide / crouch", "Слайд / присесть"),
             Action::Dash => t(l, "Dash", "Рывок"),
             Action::Fire => t(l, "Fire", "Огонь"),
-            Action::Alt => t(l, "Blast", "Залп"),
+            Action::Alt => t(l, "Aim", "Прицел"),
             Action::HookL => t(l, "Hook left", "Левый крюк"),
             Action::HookR => t(l, "Hook right", "Правый крюк"),
             Action::Kick => t(l, "Kick", "Удар ногой"),
             Action::Item => t(l, "Item", "Предмет"),
             Action::View => t(l, "Camera view", "Вид камеры"),
+            Action::Reload => t(l, "Reload", "Перезарядка"),
         }
     }
 }
@@ -170,7 +174,7 @@ impl Binding {
 }
 
 #[derive(Clone, PartialEq, Debug)]
-pub struct Bindings(pub [Binding; 14]);
+pub struct Bindings(pub [Binding; 15]);
 
 impl Default for Bindings {
     fn default() -> Self {
@@ -190,6 +194,7 @@ impl Default for Bindings {
             Key(KeyCode::KeyF),
             Key(KeyCode::KeyX),
             Key(KeyCode::KeyV),
+            Key(KeyCode::KeyR),
         ])
     }
 }
@@ -247,9 +252,11 @@ pub enum Btn {
     Kick,
     Pause,
     Item,
+    Reload,
 }
 
-pub const BTNS: [Btn; 10] = [Btn::Fire, Btn::Alt, Btn::Jump, Btn::Slide, Btn::Dash, Btn::HookL, Btn::HookR, Btn::Kick, Btn::Pause, Btn::Item];
+pub const NB: usize = 11;
+pub const BTNS: [Btn; NB] = [Btn::Fire, Btn::Alt, Btn::Jump, Btn::Slide, Btn::Dash, Btn::HookL, Btn::HookR, Btn::Kick, Btn::Pause, Btn::Item, Btn::Reload];
 
 impl Btn {
     pub fn idx(self) -> usize {
@@ -267,12 +274,13 @@ impl Btn {
             Btn::Kick => "kick",
             Btn::Pause => "pause",
             Btn::Item => "item",
+            Btn::Reload => "reload",
         }
     }
     pub fn label(self) -> &'static str {
         match self {
             Btn::Fire => "FIRE",
-            Btn::Alt => "BLAST",
+            Btn::Alt => "AIM",
             Btn::Jump => "JUMP",
             Btn::Slide => "SLIDE",
             Btn::Dash => "DASH",
@@ -281,6 +289,7 @@ impl Btn {
             Btn::Kick => "KICK",
             Btn::Pause => "II",
             Btn::Item => "ITEM",
+            Btn::Reload => "RELOAD",
         }
     }
     /// Default radius in design units (design space is 720 high).
@@ -294,6 +303,7 @@ impl Btn {
             Btn::Kick => 44.0,
             Btn::HookL | Btn::HookR => 40.0,
             Btn::Item => 34.0,
+            Btn::Reload => 44.0,
             Btn::Pause => 32.0,
         }
     }
@@ -310,6 +320,7 @@ impl Btn {
             Btn::HookL => (265.0, 420.0),
             Btn::HookR => (385.0, 385.0),
             Btn::Item => (60.0, 520.0),
+            Btn::Reload => (545.0, 130.0),
             Btn::Pause => (50.0, 0.0),
         };
         if self == Btn::Pause { Vec2::new((w - rx) / w, 50.0 / h) } else { Vec2::new((w - rx) / w, (h - by) / h) }
@@ -318,17 +329,17 @@ impl Btn {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct TouchLayout {
-    pub pos: [Vec2; 10],
-    pub scale: [f32; 10],
+    pub pos: [Vec2; NB],
+    pub scale: [f32; NB],
 }
 
 impl Default for TouchLayout {
     fn default() -> Self {
-        let mut pos = [Vec2::ZERO; 10];
+        let mut pos = [Vec2::ZERO; NB];
         for b in BTNS {
             pos[b.idx()] = b.default_pos();
         }
-        Self { pos, scale: [1.0; 10] }
+        Self { pos, scale: [1.0; NB] }
     }
 }
 

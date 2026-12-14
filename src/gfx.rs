@@ -1,141 +1,75 @@
-//! Procedural assets: tileable textures, meshes and the shared material set.
-//! Nothing is loaded from disk, so a missing/corrupt asset can never crash start-up.
+//! Assets: models/textures from the supplied packs (embedded in the binary), procedural helper
+//! meshes and the shared material set. Everything is embedded with `include_bytes!`, so there is no
+//! file lookup at run time and a missing file cannot crash start-up.
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::audio::AudioSource;
+use bevy::image::{CompressedImageFormats, ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor, ImageType};
 use bevy::mesh::{Indices, PrimitiveTopology, VertexAttributeValues};
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use std::collections::HashMap;
 
-// ---------------------------------------------------------------- noise ----
-fn hash2(x: i32, y: i32, seed: u32) -> f32 {
-    let mut h = (x as u32).wrapping_mul(0x27d4_eb2d) ^ (y as u32).wrapping_mul(0x1656_67b1) ^ seed.wrapping_mul(0x9e37_79b9);
-    h ^= h >> 15;
-    h = h.wrapping_mul(0x85eb_ca6b);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0xc2b2_ae35);
-    h ^= h >> 16;
-    (h & 0xffff) as f32 / 65535.0
-}
-/// Tileable value noise; `period` is the lattice size.
-fn vnoise(x: f32, y: f32, period: i32, seed: u32) -> f32 {
-    let (xi, yi) = (x.floor() as i32, y.floor() as i32);
-    let (fx, fy) = (x - xi as f32, y - yi as f32);
-    let (u, v) = (fx * fx * (3.0 - 2.0 * fx), fy * fy * (3.0 - 2.0 * fy));
-    let p = |a: i32, b: i32| hash2(a.rem_euclid(period), b.rem_euclid(period), seed);
-    let (a, b, c, d) = (p(xi, yi), p(xi + 1, yi), p(xi, yi + 1), p(xi + 1, yi + 1));
-    a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v
-}
-fn fbm(x: f32, y: f32, base: i32, oct: u32, seed: u32) -> f32 {
-    let (mut sum, mut amp, mut norm, mut per) = (0.0, 0.5, 0.0, base);
-    let mut f = 1.0;
-    for o in 0..oct {
-        sum += amp * vnoise(x * f, y * f, per, seed + o);
-        norm += amp;
-        amp *= 0.5;
-        f *= 2.0;
-        per *= 2;
+/// Mesh from the compact `.bin` format written by the asset converter.
+pub fn mesh_from_bin(b: &[u8]) -> Mesh {
+    let rd = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let f = |o: usize| f32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    let (n, m) = (rd(0) as usize, rd(4) as usize);
+    let mut o = 8;
+    let mut pos = Vec::with_capacity(n);
+    for i in 0..n {
+        pos.push([f(o + i * 12), f(o + i * 12 + 4), f(o + i * 12 + 8)]);
     }
-    sum / norm
+    o += n * 12;
+    let mut nor = Vec::with_capacity(n);
+    for i in 0..n {
+        nor.push([f(o + i * 12), f(o + i * 12 + 4), f(o + i * 12 + 8)]);
+    }
+    o += n * 12;
+    let mut uv = Vec::with_capacity(n);
+    for i in 0..n {
+        uv.push([f(o + i * 8), 1.0 - f(o + i * 8 + 4)]);
+    }
+    o += n * 8;
+    let idx: Vec<u32> = (0..m).map(|i| rd(o + i * 4)).collect();
+    let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+    mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, pos);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, nor);
+    mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv);
+    mesh.insert_indices(Indices::U32(idx));
+    mesh
 }
 
-#[derive(Clone, Copy)]
-pub enum TexKind {
-    Grass,
-    Concrete,
-    Rock,
-    Metal,
-    Wood,
-    Lava,
-}
-
-/// 128x128 tileable RGBA texture with a full mip chain.
-pub fn make_texture(kind: TexKind) -> Image {
-    const N: usize = 128;
-    let mut px = vec![0u8; N * N * 4];
-    for y in 0..N {
-        for x in 0..N {
-            let (u, v) = (x as f32 / N as f32, y as f32 / N as f32);
-            let big = fbm(u * 4.0, v * 4.0, 4, 4, 1);
-            let fine = fbm(u * 16.0, v * 16.0, 16, 3, 7);
-            let spec = hash2(x as i32, y as i32, 99);
-            let c: [f32; 3] = match kind {
-                TexKind::Grass => {
-                    let g = 0.55 + 0.45 * big;
-                    let blade = 0.85 + 0.3 * fine + 0.08 * spec;
-                    [0.20 * g * blade + 0.04, 0.40 * g * blade + 0.05, 0.12 * g * blade]
-                }
-                TexKind::Concrete => {
-                    let l = 0.62 + 0.25 * big + 0.12 * (fine - 0.5) + 0.06 * (spec - 0.5);
-                    let seam = if x % 64 < 2 || y % 64 < 2 { 0.78 } else { 1.0 };
-                    [l * seam, l * seam, l * 0.98 * seam]
-                }
-                TexKind::Rock => {
-                    let strata = (v * 18.0 + big * 4.0).sin() * 0.5 + 0.5;
-                    let l = 0.35 + 0.35 * big + 0.15 * strata + 0.1 * fine;
-                    [l * 1.05, l * 0.95, l * 0.85]
-                }
-                TexKind::Metal => {
-                    let brush = fbm(u * 2.0, v * 40.0, 2, 2, 5);
-                    let l = 0.45 + 0.25 * brush + 0.08 * (spec - 0.5);
-                    let rivet = {
-                        let (fx, fy) = ((x % 32) as f32 - 16.0, (y % 32) as f32 - 16.0);
-                        if (fx * fx + fy * fy).sqrt() < 2.2 && x % 32 < 32 { 1.25 } else { 1.0 }
-                    };
-                    [l * 0.95 * rivet, l * rivet, l * 1.05 * rivet]
-                }
-                TexKind::Wood => {
-                    let ring = ((u * 10.0 + fbm(u * 3.0, v * 3.0, 3, 3, 3) * 3.0).sin() * 0.5 + 0.5) * 0.3;
-                    let l = 0.45 + ring + 0.1 * fine;
-                    [l * 0.85, l * 0.55, l * 0.32]
-                }
-                TexKind::Lava => {
-                    let h = fbm(u * 4.0, v * 4.0, 4, 4, 11);
-                    let crack = (h * 9.0).sin().abs();
-                    let hot = (1.0 - crack * 2.2).clamp(0.0, 1.0);
-                    [0.12 + hot * 1.0, 0.03 + hot * 0.45, 0.01 + hot * 0.05]
-                }
-            };
-            let i = (y * N + x) * 4;
-            for k in 0..3 {
-                px[i + k] = (c[k].clamp(0.0, 1.0) * 255.0) as u8;
-            }
-            px[i + 3] = 255;
-        }
+fn add_mips(img: &mut Image) {
+    let (w, h) = (img.width() as usize, img.height() as usize);
+    let Some(base) = img.data.clone() else { return };
+    if w != h || !w.is_power_of_two() || w < 8 || base.len() != w * h * 4 {
+        return;
     }
-    // mip chain (box filter)
-    let mut data = px.clone();
-    let (mut w, mut cur) = (N, px);
-    let mut levels = 1u32;
-    while w > 4 {
-        let nw = w / 2;
+    let mut data = base.clone();
+    let (mut cur, mut sz, mut levels) = (base, w, 1u32);
+    while sz > 4 {
+        let nw = sz / 2;
         let mut next = vec![0u8; nw * nw * 4];
         for y in 0..nw {
             for x in 0..nw {
                 for k in 0..4 {
-                    let s: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)]
-                        .iter()
-                        .map(|&(dx, dy)| cur[((y * 2 + dy) * w + x * 2 + dx) * 4 + k] as u32)
-                        .sum();
+                    let s: u32 = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().map(|&(dx, dy)| cur[((y * 2 + dy) * sz + x * 2 + dx) * 4 + k] as u32).sum();
                     next[(y * nw + x) * 4 + k] = (s / 4) as u8;
                 }
             }
         }
         data.extend_from_slice(&next);
         cur = next;
-        w = nw;
+        sz = nw;
         levels += 1;
     }
-    let mut img = Image::new(
-        Extent3d { width: N as u32, height: N as u32, depth_or_array_layers: 1 },
-        TextureDimension::D2,
-        data[..N * N * 4].to_vec(),
-        TextureFormat::Rgba8UnormSrgb,
-        RenderAssetUsages::RENDER_WORLD,
-    );
     img.data = Some(data);
     img.texture_descriptor.mip_level_count = levels;
-    img.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+}
+
+/// Decode an embedded JPEG/PNG; falls back to a 1x1 grey pixel (never panics).
+pub fn load_tex(bytes: &[u8], ext: &'static str, srgb: bool) -> Image {
+    let sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
         address_mode_u: ImageAddressMode::Repeat,
         address_mode_v: ImageAddressMode::Repeat,
         address_mode_w: ImageAddressMode::Repeat,
@@ -145,7 +79,19 @@ pub fn make_texture(kind: TexKind) -> Image {
         anisotropy_clamp: 8,
         ..default()
     });
-    img
+    match Image::from_buffer(bytes, ImageType::Extension(ext), CompressedImageFormats::NONE, srgb, sampler, RenderAssetUsages::RENDER_WORLD) {
+        Ok(mut img) => {
+            add_mips(&mut img);
+            img
+        }
+        Err(_) => Image::new_fill(
+            Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            TextureDimension::D2,
+            &[128, 128, 128, 255],
+            if srgb { TextureFormat::Rgba8UnormSrgb } else { TextureFormat::Rgba8Unorm },
+            RenderAssetUsages::RENDER_WORLD,
+        ),
+    }
 }
 
 // --------------------------------------------------------------- meshes ----
@@ -293,15 +239,25 @@ pub struct Gfx {
     pub sphere: Handle<Mesh>,
     pub cyl: Handle<Mesh>,
     pub cone: Handle<Mesh>,
+    pub m_ak: Handle<Mesh>,
+    pub m_lamp: Handle<Mesh>,
+    pub m_stairs: Handle<Mesh>,
+    pub m_roller: Handle<Mesh>,
+    pub m_wall: Handle<Mesh>,
+    /// DejaVu (Cyrillic fallback)
     pub font: Handle<Font>,
     pub font_bold: Handle<Font>,
-    pub font_display: Handle<Font>,
-    pub ground: Handle<StandardMaterial>,
-    pub concrete: Handle<StandardMaterial>,
-    pub rock: Handle<StandardMaterial>,
-    pub metal: Handle<StandardMaterial>,
-    pub wood: Handle<StandardMaterial>,
-    pub lava: Handle<StandardMaterial>,
+    /// Original game font (Comic Neue, Latin only) and the optional Bages display font
+    pub game_bold: Handle<Font>,
+    pub game_regular: Handle<Font>,
+    pub bages: Handle<Font>,
+    pub asphalt: Handle<StandardMaterial>,
+    pub brick: Handle<StandardMaterial>,
+    pub ramp: Handle<StandardMaterial>,
+    pub crack: Handle<StandardMaterial>,
+    pub lamp: Handle<StandardMaterial>,
+    pub ak: Handle<StandardMaterial>,
+    pub steel: Handle<StandardMaterial>,
     pub pad_jump: Handle<StandardMaterial>,
     pub pad_boost: Handle<StandardMaterial>,
     pub pad_bounce: Handle<StandardMaterial>,
@@ -310,11 +266,17 @@ pub struct Gfx {
     pub spark: Handle<StandardMaterial>,
     pub fire: Handle<StandardMaterial>,
     pub smoke: Handle<StandardMaterial>,
+    pub debris: Handle<StandardMaterial>,
+    pub brass: Handle<StandardMaterial>,
     pub tracer: Handle<StandardMaterial>,
     pub tracer_alt: Handle<StandardMaterial>,
     pub enemy_glow: Handle<StandardMaterial>,
     pub rope: Handle<StandardMaterial>,
     pub flash: Handle<StandardMaterial>,
+    pub icon_tip: Handle<Image>,
+    pub icon_telegram: Handle<Image>,
+    pub icon_discord: Handle<Image>,
+    pub icon_github: Handle<Image>,
     pub cache: HashMap<u32, Handle<StandardMaterial>>,
 }
 
@@ -325,12 +287,7 @@ impl Gfx {
         if let Some(h) = self.cache.get(&key) {
             return h.clone();
         }
-        let h = mats.add(StandardMaterial {
-            base_color: Color::srgb_u8(rgb[0], rgb[1], rgb[2]),
-            perceptual_roughness: rough,
-            metallic: metal,
-            ..default()
-        });
+        let h = mats.add(StandardMaterial { base_color: Color::srgb_u8(rgb[0], rgb[1], rgb[2]), perceptual_roughness: rough, metallic: metal, ..default() });
         self.cache.insert(key, h.clone());
         h
     }
@@ -339,9 +296,14 @@ impl Gfx {
 fn unlit(c: LinearRgba) -> StandardMaterial {
     StandardMaterial { base_color: Color::LinearRgba(c), unlit: true, fog_enabled: false, ..default() }
 }
-
 fn emissive(base: Color, e: LinearRgba) -> StandardMaterial {
     StandardMaterial { base_color: base, emissive: e, ..default() }
+}
+
+#[derive(Resource)]
+pub struct Sfx {
+    pub shots: Vec<Handle<AudioSource>>,
+    pub tail: Handle<AudioSource>,
 }
 
 pub fn setup_gfx(
@@ -350,48 +312,92 @@ pub fn setup_gfx(
     mut mats: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     mut fonts: ResMut<Assets<Font>>,
+    mut sounds: ResMut<Assets<AudioSource>>,
 ) {
-    let tex = |images: &mut Assets<Image>, k| images.add(make_texture(k));
-    let (t_grass, t_conc, t_rock, t_metal, t_wood, t_lava) = (
-        tex(&mut images, TexKind::Grass),
-        tex(&mut images, TexKind::Concrete),
-        tex(&mut images, TexKind::Rock),
-        tex(&mut images, TexKind::Metal),
-        tex(&mut images, TexKind::Wood),
-        tex(&mut images, TexKind::Lava),
-    );
-    let textured = |t: Handle<Image>, base: Color, rough: f32, metal: f32| StandardMaterial {
-        base_color: base,
-        base_color_texture: Some(t),
-        perceptual_roughness: rough,
-        metallic: metal,
-        ..default()
-    };
+    let mut tex = |b: &[u8], srgb: bool| images.add(load_tex(b, "jpg", srgb));
+    let t_asp = tex(include_bytes!("../assets/tex/asphalt_albedo.jpg"), true);
+    let t_asp_n = tex(include_bytes!("../assets/tex/asphalt_normal.jpg"), false);
+    let t_asp_o = tex(include_bytes!("../assets/tex/asphalt_orm.jpg"), false);
+    let t_wall = tex(include_bytes!("../assets/tex/wall_albedo.jpg"), true);
+    let t_wall_n = tex(include_bytes!("../assets/tex/wall_normal.jpg"), false);
+    let t_ramp = tex(include_bytes!("../assets/tex/ramp_albedo.jpg"), true);
+    let t_ramp_n = tex(include_bytes!("../assets/tex/ramp_normal.jpg"), false);
+    let t_crack = tex(include_bytes!("../assets/tex/crack.jpg"), true);
+    let t_lamp = tex(include_bytes!("../assets/tex/lamp_albedo.jpg"), true);
+    let t_lamp_e = tex(include_bytes!("../assets/tex/lamp_emissive.jpg"), true);
+    let t_lamp_n = tex(include_bytes!("../assets/tex/lamp_normal.jpg"), false);
+    let t_ak = tex(include_bytes!("../assets/tex/ak_albedo.jpg"), true);
+    let t_ak_n = tex(include_bytes!("../assets/tex/ak_normal.jpg"), false);
+    let t_ak_o = tex(include_bytes!("../assets/tex/ak_orm.jpg"), false);
+    let png = |b: &[u8], images: &mut Assets<Image>| images.add(load_tex(b, "png", true));
+    let icon_tip = png(include_bytes!("../assets/ui/tip_1.png"), &mut images);
+    let icon_telegram = png(include_bytes!("../assets/ui/telegram.png"), &mut images);
+    let icon_discord = png(include_bytes!("../assets/ui/discord.png"), &mut images);
+    let icon_github = png(include_bytes!("../assets/ui/github.png"), &mut images);
+
     let font = fonts.add(Font::from_bytes(include_bytes!("../assets/fonts/DejaVuSans.ttf").to_vec()));
     let font_bold = fonts.add(Font::from_bytes(include_bytes!("../assets/fonts/DejaVuSans-Bold.ttf").to_vec()));
-    // Display font (Bages 3D, demo): Latin letters + space only; everything else falls back to DejaVu.
-    let font_display = fonts.add(Font::from_bytes(include_bytes!("../assets/fonts/Bages-ExtrudeRight.otf").to_vec()));
+    let game_bold = fonts.add(Font::from_bytes(include_bytes!("../assets/fonts/ComicNeue-Bold.ttf").to_vec()));
+    let game_regular = fonts.add(Font::from_bytes(include_bytes!("../assets/fonts/ComicNeue-Regular.ttf").to_vec()));
+    let bages = fonts.add(Font::from_bytes(include_bytes!("../assets/fonts/Bages-ExtrudeRight.otf").to_vec()));
+
+    let src = |b: &'static [u8]| AudioSource { bytes: b.into() };
+    let sfx = Sfx {
+        shots: vec![
+            sounds.add(src(include_bytes!("../assets/audio/ak_shot1.ogg"))),
+            sounds.add(src(include_bytes!("../assets/audio/ak_shot2.ogg"))),
+            sounds.add(src(include_bytes!("../assets/audio/ak_shot3.ogg"))),
+        ],
+        tail: sounds.add(src(include_bytes!("../assets/audio/ak_tail.ogg"))),
+    };
+    commands.insert_resource(sfx);
+
+    let pbr = |base: Handle<Image>, normal: Option<Handle<Image>>, orm: Option<Handle<Image>>, rough: f32| StandardMaterial {
+        base_color_texture: Some(base),
+        normal_map_texture: normal,
+        occlusion_texture: orm.clone(),
+        metallic_roughness_texture: orm,
+        perceptual_roughness: rough,
+        metallic: if rough < 0.0 { 0.0 } else { 1.0 },
+        ..default()
+    };
+    let asphalt = mats.add(StandardMaterial { perceptual_roughness: 1.0, metallic: 1.0, ..pbr(t_asp, Some(t_asp_n), Some(t_asp_o), 1.0) });
+    let brick = mats.add(StandardMaterial { perceptual_roughness: 0.9, metallic: 0.0, normal_map_texture: Some(t_wall_n), base_color_texture: Some(t_wall), ..default() });
+    let ramp = mats.add(StandardMaterial { perceptual_roughness: 0.85, metallic: 0.0, normal_map_texture: Some(t_ramp_n), base_color_texture: Some(t_ramp), ..default() });
+    let crack = mats.add(StandardMaterial { perceptual_roughness: 0.9, metallic: 0.0, base_color_texture: Some(t_crack), ..default() });
+    let lamp = mats.add(StandardMaterial {
+        perceptual_roughness: 0.6,
+        metallic: 0.0,
+        base_color_texture: Some(t_lamp),
+        normal_map_texture: Some(t_lamp_n),
+        emissive: LinearRgba::rgb(40.0, 34.0, 20.0),
+        emissive_texture: Some(t_lamp_e),
+        ..default()
+    });
+    let ak = mats.add(StandardMaterial { perceptual_roughness: 1.0, metallic: 1.0, ..pbr(t_ak, Some(t_ak_n), Some(t_ak_o), 1.0) });
+
     let g = Gfx {
         cube: meshes.add(Cuboid::new(1.0, 1.0, 1.0)),
         sphere: meshes.add(Sphere::new(0.5).mesh().uv(20, 12)),
         cyl: meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(16)),
         cone: meshes.add(Cone::new(0.5, 1.0).mesh().resolution(12)),
+        m_ak: meshes.add(mesh_from_bin(include_bytes!("../assets/models/ak.bin"))),
+        m_lamp: meshes.add(mesh_from_bin(include_bytes!("../assets/models/lamp.bin"))),
+        m_stairs: meshes.add(mesh_from_bin(include_bytes!("../assets/models/stairs.bin"))),
+        m_roller: meshes.add(mesh_from_bin(include_bytes!("../assets/models/roller.bin"))),
+        m_wall: meshes.add(mesh_from_bin(include_bytes!("../assets/models/wall.bin"))),
         font,
         font_bold,
-        font_display,
-        ground: mats.add(textured(t_grass, Color::WHITE, 0.95, 0.0)),
-        concrete: mats.add(textured(t_conc, Color::srgb(0.9, 0.9, 0.92), 0.85, 0.0)),
-        rock: mats.add(textured(t_rock, Color::WHITE, 0.95, 0.0)),
-        metal: mats.add(textured(t_metal, Color::srgb(0.8, 0.85, 0.95), 0.45, 0.75)),
-        wood: mats.add(textured(t_wood, Color::WHITE, 0.8, 0.0)),
-        lava: mats.add(StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: Some(t_lava.clone()),
-            emissive: LinearRgba::rgb(1.4, 0.45, 0.08) * 90.0,
-            emissive_texture: Some(t_lava),
-            perceptual_roughness: 0.6,
-            ..default()
-        }),
+        game_bold,
+        game_regular,
+        bages,
+        asphalt,
+        brick,
+        ramp,
+        crack,
+        lamp,
+        ak,
+        steel: mats.add(StandardMaterial { base_color: Color::srgb(0.22, 0.24, 0.28), perceptual_roughness: 0.4, metallic: 0.85, ..default() }),
         pad_jump: mats.add(emissive(Color::srgb(0.1, 0.5, 0.15), LinearRgba::rgb(0.2, 3.0, 0.4) * 60.0)),
         pad_boost: mats.add(emissive(Color::srgb(0.6, 0.35, 0.05), LinearRgba::rgb(3.0, 1.2, 0.1) * 60.0)),
         pad_bounce: mats.add(emissive(Color::srgb(0.6, 0.1, 0.4), LinearRgba::rgb(3.0, 0.2, 1.8) * 60.0)),
@@ -400,11 +406,17 @@ pub fn setup_gfx(
         spark: mats.add(unlit(LinearRgba::rgb(14.0, 9.0, 2.5))),
         fire: mats.add(unlit(LinearRgba::rgb(10.0, 3.2, 0.5))),
         smoke: mats.add(StandardMaterial { base_color: Color::srgb(0.18, 0.18, 0.2), perceptual_roughness: 1.0, ..default() }),
+        debris: mats.add(StandardMaterial { base_color: Color::srgb(0.42, 0.36, 0.3), perceptual_roughness: 1.0, ..default() }),
+        brass: mats.add(StandardMaterial { base_color: Color::srgb(0.9, 0.65, 0.2), perceptual_roughness: 0.3, metallic: 1.0, ..default() }),
         tracer: mats.add(unlit(LinearRgba::rgb(12.0, 9.0, 3.0))),
         tracer_alt: mats.add(unlit(LinearRgba::rgb(3.0, 7.0, 14.0))),
         enemy_glow: mats.add(unlit(LinearRgba::rgb(9.0, 0.6, 0.4))),
         rope: mats.add(unlit(LinearRgba::rgb(1.5, 6.0, 9.0))),
         flash: mats.add(unlit(LinearRgba::rgb(20.0, 12.0, 4.0))),
+        icon_tip,
+        icon_telegram,
+        icon_discord,
+        icon_github,
         cache: HashMap::new(),
     };
     commands.insert_resource(g);
@@ -441,11 +453,16 @@ impl RichLabel {
     }
 }
 
-fn runs(text: &str) -> Vec<(String, bool)> {
+/// Which characters the chosen UI font can draw.
+fn covered(ch: char, bages: bool) -> bool {
+    if bages { ch.is_ascii_alphabetic() } else { (ch as u32) >= 0x21 && (ch as u32) <= 0xff }
+}
+
+fn runs(text: &str, bages: bool) -> Vec<(String, bool)> {
     let mut out: Vec<(String, bool)> = Vec::new();
     for ch in text.chars() {
         let neutral = ch == ' ';
-        let disp = ch.is_ascii_alphabetic();
+        let disp = covered(ch, bages);
         match out.last_mut() {
             Some((s, k)) if neutral || *k == disp => s.push(ch),
             _ => out.push((ch.to_string(), disp)),
@@ -457,26 +474,35 @@ fn runs(text: &str) -> Vec<(String, bool)> {
 pub fn rich_label_system(
     mut c: Commands,
     g: Res<Gfx>,
+    settings: Res<crate::settings::Settings>,
     mut q: Query<(Entity, &mut RichLabel, Option<&Children>)>,
     mut colors: Query<&mut TextColor, With<TextSpan>>,
 ) {
+    let bages = settings.font == crate::settings::UiFont::Bages;
+    let tag = if bages { "\u{2}" } else { "" };
     for (e, mut l, children) in &mut q {
-        if l.built != l.text {
+        let want = format!("{tag}{}", l.text);
+        if l.built != want {
             if let Some(ch) = children {
                 for k in ch.iter() {
                     c.entity(k).despawn();
                 }
             }
             let (size, color, regular) = (l.size, l.color, l.regular);
-            let rs = runs(&l.text);
+            let rs = runs(&l.text, bages);
             c.entity(e).with_children(|p| {
                 for (s, disp) in rs {
-                    let font = if disp { g.font_display.clone() } else if regular { g.font.clone() } else { g.font_bold.clone() };
+                    let font = if disp {
+                        if bages { g.bages.clone() } else if regular { g.game_regular.clone() } else { g.game_bold.clone() }
+                    } else if regular {
+                        g.font.clone()
+                    } else {
+                        g.font_bold.clone()
+                    };
                     p.spawn((TextSpan::new(s), TextFont { font: font.into(), font_size: FontSize::Px(size), ..default() }, TextColor(color)));
                 }
             });
-            let t = l.text.clone();
-            l.built = t;
+            l.built = want;
         } else if let Some(ch) = children {
             for k in ch.iter() {
                 if let Ok(mut tc) = colors.get_mut(k)

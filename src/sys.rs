@@ -5,10 +5,66 @@ use crate::enemy::Horde;
 use crate::input::PlayerInput;
 use crate::settings::{Quality, Settings};
 use crate::sky::{Sun, TimeOfDay};
+use bevy::asset::embedded_asset;
+use bevy::core_pipeline::fullscreen_material::{FullscreenMaterial, FullscreenMaterialPlugin};
+use bevy::render::extract_component::ExtractComponent;
+use bevy::render::render_resource::ShaderType;
+use bevy::render::RenderApp;
+use bevy::shader::ShaderRef;
 use bevy::light::{CascadeShadowConfig, CascadeShadowConfigBuilder, DirectionalLightShadowMap};
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+
+/// Body-camera post-process (see `shaders/bodycam.wesl`).
+#[derive(Component, ExtractComponent, Clone, Copy, ShaderType, Default)]
+#[extract_app(RenderApp)]
+pub struct BodycamFx {
+    pub time: f32,
+    pub strength: f32,
+    pub grain: f32,
+    pub aberration: f32,
+}
+
+impl FullscreenMaterial for BodycamFx {
+    fn fragment_shader() -> ShaderRef {
+        "embedded://umg_rs/shaders/bodycam.wesl".into()
+    }
+}
+
+pub struct BodycamPlugin;
+impl Plugin for BodycamPlugin {
+    fn build(&self, app: &mut App) {
+        embedded_asset!(app, "shaders/bodycam.wesl");
+        app.add_plugins(FullscreenMaterialPlugin::<BodycamFx>::default());
+    }
+}
+
+/// Keeps the effect on the world camera in sync with the setting; animates grain.
+pub fn bodycam_update(
+    time: Res<Time<Real>>,
+    settings: Res<Settings>,
+    pq: Query<&crate::player::Player>,
+    mut c: Commands,
+    mut cams: Query<(Entity, Option<&mut BodycamFx>), With<WorldCamera>>,
+) {
+    let aim = pq.single().map(|p| p.aim).unwrap_or(0.0);
+    for (e, fx) in &mut cams {
+        match (settings.bodycam, fx) {
+            (true, None) => {
+                c.entity(e).insert(BodycamFx { time: 0.0, strength: 0.15, grain: 0.05, aberration: 0.006 });
+            }
+            (true, Some(mut f)) => {
+                f.time = time.elapsed_secs() % 100.0;
+                f.strength = 0.15 * (1.0 - 0.5 * aim);
+            }
+            (false, Some(_)) => {
+                c.entity(e).remove::<BodycamFx>();
+            }
+            _ => {}
+        }
+    }
+}
 
 pub fn install_panic_hook() {
     let default = std::panic::take_hook();
@@ -26,10 +82,20 @@ pub fn apply_quality(
     mut shadow_map: ResMut<DirectionalLightShadowMap>,
     mut cascades: Query<&mut CascadeShadowConfig, With<Sun>>,
     cams: Query<(Entity, Has<Bloom>), With<WorldCamera>>,
+    mut windows: Query<&mut Window, With<bevy::window::PrimaryWindow>>,
+    mut gv: ResMut<bevy::audio::GlobalVolume>,
 ) {
     if !settings.is_changed() {
         return;
     }
+    // uncapped frame-rate unless the player turns V-Sync on
+    let pm = if settings.vsync { bevy::window::PresentMode::AutoVsync } else { bevy::window::PresentMode::AutoNoVsync };
+    for mut w in &mut windows {
+        if w.present_mode != pm {
+            w.present_mode = pm;
+        }
+    }
+    gv.volume = bevy::audio::Volume::Linear(settings.volume);
     let size = settings.quality.shadow_size();
     if shadow_map.size != size {
         shadow_map.size = size;
@@ -100,13 +166,18 @@ pub fn smoke_driver(
     s.frame += 1;
     let f = s.frame;
     let scene = std::env::var("UMG_SCENE").unwrap_or_default();
-    if matches!(scene.as_str(), "settings" | "controls" | "layout") {
+    if matches!(scene.as_str(), "title" | "settings" | "controls" | "layout" | "skins" | "achievements" | "tutorial" | "pause") {
         use crate::menu::View;
         if f == 3 {
             menu.back = View::Title;
             menu.view = match scene.as_str() {
                 "controls" => View::Controls,
                 "layout" => View::Layout,
+                "skins" => View::Skins,
+                "achievements" => View::Achievements,
+                "tutorial" => View::Tutorial,
+                "pause" => View::Pause,
+                "title" => View::Title,
                 _ => View::Settings,
             };
             menu.dirty = true;
@@ -185,13 +256,13 @@ pub fn smoke_driver(
         c.spawn(Screenshot::primary_window()).observe(save_to_disk(p));
     };
     match f {
-        70 => shot(&mut c, "day"),
-        71 => tod.hour = 18.4,
-        100 => shot(&mut c, "dusk"),
-        101 => tod.hour = 0.5,
-        130 => shot(&mut c, "night"),
-        131 => tod.hour = 7.0,
-        160 => shot(&mut c, "dawn"),
+        73 => shot(&mut c, "day"),
+        74 => tod.hour = 18.4,
+        103 => shot(&mut c, "dusk"),
+        104 => tod.hour = 0.5,
+        133 => shot(&mut c, "night"),
+        134 => tod.hour = 7.0,
+        163 => shot(&mut c, "dawn"),
         175 => {
             exit.write(AppExit::Success);
         }

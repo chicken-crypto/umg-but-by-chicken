@@ -25,7 +25,7 @@ pub const JUMP_V: f32 = 11.5;
 pub const AIR_JUMP_V: f32 = 10.5;
 pub const COYOTE: f32 = 0.12;
 pub const JUMP_BUFFER: f32 = 0.14;
-pub const BHOP_GRACE: f32 = 0.14;
+pub const BHOP_GRACE: f32 = 0.2;
 pub const AIR_ACCEL: f32 = 38.0;
 pub const MAX_SPEED: f32 = 95.0;
 pub const DASH_SPEED: f32 = 38.0;
@@ -80,6 +80,11 @@ pub struct Player {
     pub air_time: f32,
     pub flat_speed: f32,
     pub anim_phase: f32,
+    pub bhop_chain: u32,
+    pub bhop_show: f32,
+    pub recoil: f32,
+    pub since_shot: f32,
+    pub aim: f32,
 }
 
 impl Player {
@@ -118,6 +123,11 @@ impl Player {
             air_time: 0.0,
             flat_speed: 0.0,
             anim_phase: 0.0,
+            bhop_chain: 0,
+            bhop_show: 0.0,
+            recoil: 0.0,
+            since_shot: 9.0,
+            aim: 0.0,
         }
     }
     pub fn eye_pos(&self) -> Vec3 {
@@ -285,11 +295,21 @@ pub fn player_update(
     p.wall_cd = (p.wall_cd - dt).max(0.0);
     p.pad_cd = (p.pad_cd - dt).max(0.0);
     p.lava_cd = (p.lava_cd - dt).max(0.0);
+    p.bhop_show = (p.bhop_show - dt).max(0.0);
+    p.since_shot += dt;
+    // recoil recovery: the view settles back down once you stop firing
+    if p.since_shot > 0.14 && p.recoil > 0.0 {
+        let rec = (p.recoil * 4.0 + 0.02) * dt;
+        let rec = rec.min(p.recoil);
+        p.pitch = (p.pitch - rec).max(-1.54);
+        p.recoil -= rec;
+    }
     p.dash_charges = (p.dash_charges + dt / 1.1).min(2.0);
     if p.since_hurt > 4.0 && p.hp < p.max_hp {
         p.hp = (p.hp + 7.0 * dt).min(p.max_hp);
     }
-    p.jump_buf = if input.jump_pressed { JUMP_BUFFER } else { (p.jump_buf - dt).max(0.0) };
+    // holding jump = automatic bunny-hop
+    p.jump_buf = if input.jump_pressed || (input.jump_held && p.body.grounded) { JUMP_BUFFER } else { (p.jump_buf - dt).max(0.0) };
 
     let yawq = Quat::from_rotation_y(p.yaw);
     let fwd = yawq * Vec3::NEG_Z;
@@ -306,6 +326,9 @@ pub fn player_update(
     if grounded {
         p.air_jumps = perks.air;
         p.bhop_t += dt;
+        if p.bhop_t > BHOP_GRACE + 0.25 {
+            p.bhop_chain = 0;
+        }
         p.air_time = 0.0;
         p.wallrun = None;
     } else {
@@ -460,7 +483,12 @@ pub fn player_update(
                 say.write(Say { text: t(settings.lang, "slide hop", "слайд-хоп").into(), big: false, color: Color::srgb(0.5, 0.9, 1.0) });
             } else if p.bhop_t < BHOP_GRACE && sp > run_speed * 0.9 {
                 new_sp = (sp * 1.035).min(42.0);
-                stats.add_style(2.0);
+                p.bhop_chain += 1;
+                p.bhop_show = 1.8;
+                stats.max_bhop = stats.max_bhop.max(p.bhop_chain);
+                stats.add_style(2.0 + p.bhop_chain as f32 * 0.5);
+            } else {
+                p.bhop_chain = 0;
             }
             if p.body.ground_normal.y < 0.97 {
                 // jumping off a ramp keeps the slope's vertical speed
@@ -600,6 +628,7 @@ pub fn player_update(
         p.sliding = false;
         if n_hooks == 2 {
             stats.add_style(1.5 * dt * 10.0);
+            stats.dual_hook = true;
         }
     }
 
@@ -738,9 +767,16 @@ pub fn camera_update(
 
     let kick_t = ((p.flat_speed - 14.0) / 70.0).clamp(0.0, 1.0) * 16.0 + if p.dash_t > 0.0 { 9.0 } else { 0.0 };
     p.fov_extra = damp(p.fov_extra, kick_t, 5.0, dt);
-    let hfov = (settings.fov + p.fov_extra).min(165.0);
+    let hfov = ((settings.fov + p.fov_extra) * (1.0 - 0.38 * p.aim)).min(165.0);
 
-    let rot = Quat::from_euler(EulerRot::YXZ, p.yaw, p.pitch, p.roll + sh_roll);
+    // bodycam: slow breathing / chest sway
+    let (sy, sp_, sr) = if settings.bodycam {
+        let k = 1.0 - 0.6 * p.aim;
+        ((t * 0.9).sin() * 0.0022 * k, (t * 1.3 + 1.0).sin() * 0.0018 * k, (t * 0.6).sin() * 0.003 * k)
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+    let rot = Quat::from_euler(EulerRot::YXZ, p.yaw + sy, p.pitch + sp_, p.roll + sh_roll + sr);
     let eye = p.eye_pos() - Vec3::Y * (p.land_dip * 0.22);
     let mut pos = eye + rot * (bob + sh);
     if p.third_person {
@@ -760,7 +796,7 @@ pub fn camera_update(
     vt.translation = pos;
     vt.rotation = rot;
     if let Projection::Perspective(pp) = vp.as_mut() {
-        let f = vfov(78.0, aspect);
+        let f = vfov(78.0 * (1.0 - 0.18 * p.aim), aspect);
         if (pp.fov - f).abs() > 1e-4 {
             pp.fov = f;
         }

@@ -37,7 +37,7 @@ pub struct HudState {
 #[derive(Component)] pub struct FpsText;
 #[derive(Component)] pub struct PerkText;
 #[derive(Component, Clone, Copy, PartialEq)]
-pub enum HudId { Hp, Speed, Wave, Left, Score, Fps, Perk, Combo, Rank, Announce, Feed(usize), HitX }
+pub enum HudId { Hp, Speed, Wave, Left, Score, Fps, Perk, Combo, Rank, Announce, Feed(usize), HitX, Ammo, Rec, Bhop }
 
 fn txt(_g: &Gfx, size: f32, color: Color, s: &str) -> impl Bundle {
     crate::gfx::RichLabel::new(s, size, color).bundle()
@@ -102,6 +102,17 @@ pub fn setup_hud(mut c: Commands, g: Res<Gfx>) {
                     p.spawn((HitX, HudId::HitX, Node { position_type: PositionType::Absolute, left: px(-14), top: px(-22), ..default() }, crate::gfx::RichLabel::new("X", 28.0, Color::srgba(1.0, 1.0, 1.0, 0.0)).bundle()));
                 });
             });
+        // bottom centre: ammo + bodycam REC line
+        p.spawn((Node { position_type: PositionType::Absolute, bottom: px(10), width: percent(100.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: px(0), ..default() }, Pickable::IGNORE))
+            .with_children(|p| {
+                p.spawn((HudId::Ammo, txt(&g, 36.0, Color::WHITE, "")));
+                p.spawn((HudId::Rec, txt(&g, 15.0, Color::srgba(1.0, 1.0, 1.0, 0.8), "")));
+            });
+        // bunnyhop counter
+        p.spawn((Node { position_type: PositionType::Absolute, top: percent(63.0), width: percent(100.0), justify_content: JustifyContent::Center, ..default() }, Pickable::IGNORE))
+            .with_children(|p| {
+                p.spawn((HudId::Bhop, txt(&g, 44.0, Color::srgba(1.0, 0.9, 0.3, 0.0), "")));
+            });
         // announcer
         p.spawn((Node { position_type: PositionType::Absolute, top: percent(24.0), width: percent(100.0), justify_content: JustifyContent::Center, ..default() }, Pickable::IGNORE))
             .with_children(|p| {
@@ -118,6 +129,7 @@ pub fn hud_update(
     horde: Res<Horde>,
     hit: Res<HitMark>,
     perks: Res<crate::perks::Perks>,
+    weapon: Res<crate::combat::Weapon>,
     state: Res<GameState_>,
     mut hs: ResMut<HudState>,
     mut say: MessageReader<Say>,
@@ -223,6 +235,28 @@ pub fn hud_update(
                 if let Some((s, c, l)) = hs.feed.get(i) {
                     rl.set(s.clone());
                     rl.color = c.with_alpha((*l / 0.6).clamp(0.0, 1.0));
+                } else {
+                    rl.color = rl.color.with_alpha(0.0);
+                }
+            }
+            HudId::Ammo => {
+                if weapon.reload > 0.0 {
+                    rl.set(t_(&settings, "RELOADING", "ПЕРЕЗАРЯДКА").to_string());
+                    rl.color = Color::srgb(1.0, 0.8, 0.3);
+                } else {
+                    rl.set(format!("{} / ∞", weapon.mag));
+                    rl.color = if weapon.mag <= 6 { Color::srgb(1.0, 0.35, 0.3) } else { Color::WHITE };
+                }
+            }
+            HudId::Rec => {
+                rl.set(format!("● REC   {}   UMG BODYCAM 01", crate::util::timestamp()));
+                let blink = if (time.elapsed_secs() * 1.6) as i32 % 2 == 0 { 0.95 } else { 0.45 };
+                rl.color = Color::srgba(1.0, 0.35, 0.3, blink);
+            }
+            HudId::Bhop => {
+                if p.bhop_chain >= 1 && p.bhop_show > 0.0 {
+                    rl.set(format!("bunnyhop x{}", p.bhop_chain));
+                    rl.color = Color::srgba(1.0, 0.9, 0.3, (p.bhop_show / 0.5).clamp(0.0, 1.0));
                 } else {
                     rl.color = rl.color.with_alpha(0.0);
                 }

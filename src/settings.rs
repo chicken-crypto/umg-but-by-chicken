@@ -10,6 +10,12 @@ pub enum Lang {
     Ru,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UiFont {
+    Game,
+    Bages,
+}
+
 /// Look of the characters: the original blocky "Roblox" figures or realistic humans.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ModelStyle {
@@ -120,6 +126,13 @@ pub struct Settings {
     pub bloom: bool,
     pub auto_quality: bool,
     pub style: ModelStyle,
+    pub font: UiFont,
+    pub vsync: bool,
+    pub bodycam: bool,
+    pub volume: f32,
+    pub stick_size: f32,
+    pub stick_slide: bool,
+    pub look_speed: f32,
     pub bindings: Bindings,
     pub layout: TouchLayout,
 }
@@ -143,6 +156,13 @@ impl Default for Settings {
             bloom: true,
             auto_quality: true,
             style: ModelStyle::Roblox,
+            font: UiFont::Game,
+            vsync: false,
+            bodycam: true,
+            volume: 0.8,
+            stick_size: 1.0,
+            stick_slide: true,
+            look_speed: 1.0,
             bindings: Bindings::default(),
             layout: TouchLayout::default(),
         }
@@ -158,10 +178,13 @@ impl Settings {
         self.day_minutes = f(self.day_minutes, 6.0).clamp(0.5, 60.0);
         self.shake = f(self.shake, 1.0).clamp(0.0, 1.5);
         self.touch_scale = f(self.touch_scale, 1.0).clamp(0.6, 1.6);
+        self.volume = f(self.volume, 0.8).clamp(0.0, 1.0);
+        self.stick_size = f(self.stick_size, 1.0).clamp(0.6, 1.8);
+        self.look_speed = f(self.look_speed, 1.0).clamp(0.3, 3.0);
     }
 
     pub fn to_text(&self) -> String {
-        let extra = format!("style={}\n{}{}", if self.style == ModelStyle::Roblox { "roblox" } else { "real" }, self.bindings.lines(), self.layout.lines());
+        let extra = format!("style={}\nfont={}\nvsync={}\nbodycam={}\nvolume={}\nstick_size={}\nstick_slide={}\nlook_speed={}\n{}{}", if self.style == ModelStyle::Roblox { "roblox" } else { "real" }, if self.font == UiFont::Bages { "bages" } else { "game" }, self.vsync as u8, self.bodycam as u8, self.volume, self.stick_size, self.stick_slide as u8, self.look_speed, self.bindings.lines(), self.layout.lines());
         format!(
             "fov={}\nsens={}\nquality={}\nhour={}\nauto_cycle={}\nday_minutes={}\nlang={}\nshow_fps={}\nshake={}\ntouch_scale={}\nbloom={}\nauto_quality={}\n{}",
             self.fov,
@@ -200,6 +223,13 @@ impl Settings {
                 "touch_scale" => s.touch_scale = num.unwrap_or(s.touch_scale),
                 "bloom" => s.bloom = flag,
                 "auto_quality" => s.auto_quality = flag,
+                "font" => s.font = if v == "bages" { UiFont::Bages } else { UiFont::Game },
+                "vsync" => s.vsync = flag,
+                "bodycam" => s.bodycam = flag,
+                "volume" => s.volume = num.unwrap_or(s.volume),
+                "stick_size" => s.stick_size = num.unwrap_or(s.stick_size),
+                "stick_slide" => s.stick_slide = flag,
+                "look_speed" => s.look_speed = num.unwrap_or(s.look_speed),
                 "style" => s.style = if v == "real" { ModelStyle::Realistic } else { ModelStyle::Roblox },
                 k if k.starts_with("bind.") => s.bindings.parse_line(k, v),
                 k if k.starts_with("tl.") => s.layout.parse_line(k, v),
@@ -267,5 +297,15 @@ pub fn write_crash_log(msg: &str) {
     if let Some(dir) = data_dir() {
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(dir.join("crash.log"), msg);
+    }
+}
+
+pub fn read_file(name: &str) -> Option<String> {
+    std::fs::read_to_string(data_dir()?.join(name)).ok()
+}
+pub fn write_file(name: &str, text: &str) {
+    if let Some(dir) = data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = std::fs::write(dir.join(name), text);
     }
 }

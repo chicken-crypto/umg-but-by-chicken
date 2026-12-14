@@ -18,6 +18,8 @@ pub struct PlayerInput {
     pub fire_held: bool,
     pub fire_pressed: bool,
     pub alt_pressed: bool,
+    pub alt_held: bool,
+    pub reload_pressed: bool,
     pub hook_l_pressed: bool,
     pub hook_l_held: bool,
     pub hook_r_pressed: bool,
@@ -29,7 +31,7 @@ pub struct PlayerInput {
 }
 
 pub use crate::controls::Btn;
-use crate::controls::{Action, BTNS};
+use crate::controls::{Action, BTNS, NB};
 
 /// Design space is always 720 units high.
 pub const DESIGN_H: f32 = 720.0;
@@ -59,8 +61,8 @@ pub struct TouchState {
     stick_id: Option<u64>,
     stick_origin: Vec2,
     stick_vec: Vec2,
-    held: [bool; 10],
-    pressed: [bool; 10],
+    held: [bool; NB],
+    pressed: [bool; NB],
 }
 
 fn idx(b: Btn) -> usize {
@@ -84,7 +86,7 @@ pub fn spawn_touch_ui(mut commands: Commands, g: Res<crate::gfx::Gfx>) {
         .with_children(|p| {
             for (id, label) in [
                 (Btn::Fire, "FIRE"),
-                (Btn::Alt, "BLAST"),
+                (Btn::Alt, "AIM"),
                 (Btn::Jump, "JUMP"),
                 (Btn::Slide, "SLIDE"),
                 (Btn::Dash, "DASH"),
@@ -92,6 +94,7 @@ pub fn spawn_touch_ui(mut commands: Commands, g: Res<crate::gfx::Gfx>) {
                 (Btn::HookL, "HOOK L"),
                 (Btn::HookR, "HOOK R"),
                 (Btn::Item, "ITEM"),
+                (Btn::Reload, "RELOAD"),
                 (Btn::Pause, "II"),
             ] {
                 p.spawn((
@@ -174,11 +177,13 @@ pub fn touch_ui_layout(
     }
     let origin = if ts.stick_id.is_some() { ts.stick_origin } else { Vec2::new(170.0, h - 170.0) };
     for mut n in &mut base {
-        n.left = px(origin.x - 75.0);
-        n.top = px(origin.y - 75.0);
+        n.left = px(origin.x - 75.0 * settings.stick_size);
+        n.top = px(origin.y - 75.0 * settings.stick_size);
+        n.width = px(150.0 * settings.stick_size);
+        n.height = px(150.0 * settings.stick_size);
     }
     for mut n in &mut knob {
-        let k = origin + ts.stick_vec * 55.0;
+        let k = origin + ts.stick_vec * 55.0 * settings.stick_size;
         n.left = px(k.x - 32.0);
         n.top = px(k.y - 32.0);
     }
@@ -228,6 +233,8 @@ pub fn gather_input(
         i.fire_held = down(Action::Fire);
         i.fire_pressed = jp(Action::Fire);
         i.alt_pressed = jp(Action::Alt);
+        i.alt_held = down(Action::Alt);
+        i.reload_pressed = jp(Action::Reload);
         i.hook_l_pressed = jp(Action::HookL);
         i.hook_l_held = down(Action::HookL);
         i.hook_r_pressed = jp(Action::HookR);
@@ -243,8 +250,8 @@ pub fn gather_input(
     if touches.iter().next().is_some() && !touch_mode.0 {
         touch_mode.0 = true;
     }
-    ts.pressed = [false; 10];
-    ts.held = [false; 10];
+    ts.pressed = [false; NB];
+    ts.held = [false; NB];
     let scale = (window.height() / DESIGN_H).max(0.3);
     let w = window.width() / scale;
     let h = DESIGN_H;
@@ -253,7 +260,7 @@ pub fn gather_input(
     for t in touches.iter() {
         let sp = t.start_position() / scale;
         let p = t.position() / scale;
-        let on_btn = [Btn::Fire, Btn::Alt, Btn::Jump, Btn::Slide, Btn::Dash, Btn::Kick, Btn::HookL, Btn::HookR, Btn::Item, Btn::Pause]
+        let on_btn = BTNS
             .into_iter()
             .find(|b| {
                 let (c, r) = btn_layout(*b, w, h, &settings);
@@ -274,11 +281,14 @@ pub fn gather_input(
                 }
                 ts.stick_id = Some(t.id());
                 stick_seen = true;
-                let d = (p - ts.stick_origin) / 75.0;
+                let d = (p - ts.stick_origin) / (75.0 * settings.stick_size);
+                if settings.stick_slide && d.length() > 1.5 {
+                    i.slide_held = true;
+                }
                 stick_vec = d.clamp_length_max(1.0);
             }
         } else {
-            i.look += t.delta() * 0.0042 * settings.sens;
+            i.look += t.delta() * 0.0042 * settings.sens * settings.look_speed;
         }
     }
     if !stick_seen {
@@ -300,6 +310,8 @@ pub fn gather_input(
     i.fire_held |= hd(Btn::Fire);
     i.fire_pressed |= pr(Btn::Fire);
     i.alt_pressed |= pr(Btn::Alt);
+    i.alt_held |= hd(Btn::Alt);
+    i.reload_pressed |= pr(Btn::Reload);
     i.hook_l_held |= hd(Btn::HookL);
     i.hook_l_pressed |= pr(Btn::HookL);
     i.hook_r_held |= hd(Btn::HookR);

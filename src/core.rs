@@ -82,6 +82,11 @@ pub struct Stats {
     pub rank: usize,
     pub tokens: u32,
     pub hurt_this_wave: bool,
+    pub flawless: u32,
+    pub bosses: u32,
+    pub bhop_chain: u32,
+    pub max_bhop: u32,
+    pub dual_hook: bool,
 }
 
 pub const RANKS: [&str; 7] = ["", "COOL", "NICE", "SICK", "INSANE", "UNREAL", "UNTITLED!!"];
